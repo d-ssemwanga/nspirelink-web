@@ -1,0 +1,208 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>NspireLink BLE Test</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+
+  <style>
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+      margin: 16px;
+      background: #f4f4f4;
+      color: #111;
+    }
+
+    h1 {
+      font-size: 24px;
+      margin-bottom: 6px;
+    }
+
+    h3 {
+      margin-bottom: 6px;
+      margin-top: 18px;
+    }
+
+    button {
+      width: 100%;
+      font-size: 18px;
+      padding: 12px;
+      margin: 6px 0;
+      border-radius: 8px;
+      border: 1px solid #888;
+      background: white;
+    }
+
+    textarea {
+      width: 100%;
+      height: 110px;
+      box-sizing: border-box;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 15px;
+      padding: 8px;
+    }
+
+    pre {
+      white-space: pre-wrap;
+      background: white;
+      border: 1px solid #ccc;
+      padding: 10px;
+      min-height: 80px;
+      max-height: 180px;
+      overflow: auto;
+      font-size: 14px;
+    }
+
+    .small {
+      font-size: 13px;
+      color: #444;
+    }
+  </style>
+</head>
+
+<body>
+  <h1>NspireLink BLE Test</h1>
+  <div class="small">
+    iPhone/Bluefy ⇄ ESP32C6
+  </div>
+
+  <button id="check">Check Web Bluetooth</button>
+  <button id="connect">Connect BLE</button>
+  <button id="send">Send text to ESP</button>
+  <button id="clear">Clear log</button>
+
+  <h3>Status / Log</h3>
+  <pre id="log">Page loaded.</pre>
+
+  <h3>Text to send to ESP</h3>
+  <textarea id="outgoing">hello from iphone</textarea>
+
+  <h3>Received from ESP</h3>
+  <textarea id="incoming"></textarea>
+
+<script>
+const SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+const TX_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+
+/*
+  Naming from ESP perspective:
+
+  RX characteristic:
+    Phone writes to ESP.
+
+  TX characteristic:
+    ESP notifies phone.
+*/
+
+let device = null;
+let server = null;
+let service = null;
+let rxChar = null;
+let txChar = null;
+
+const logBox = document.getElementById("log");
+const outgoingBox = document.getElementById("outgoing");
+const incomingBox = document.getElementById("incoming");
+
+function log(msg) {
+  logBox.textContent += "\n" + msg;
+  logBox.scrollTop = logBox.scrollHeight;
+}
+
+function setLog(msg) {
+  logBox.textContent = msg;
+}
+
+function encodeText(s) {
+  return new TextEncoder().encode(s);
+}
+
+function decodeText(value) {
+  return new TextDecoder().decode(value);
+}
+
+async function writeBleText(text) {
+  if (!rxChar) {
+    log("Not connected. Press Connect BLE first.");
+    return;
+  }
+
+  /*
+    Keep chunks small for compatibility.
+  */
+  const chunkSize = 18;
+
+  for (let i = 0; i < text.length; i += chunkSize) {
+    const chunk = text.slice(i, i + chunkSize);
+    await rxChar.writeValue(encodeText(chunk));
+    log("TX chunk: " + JSON.stringify(chunk));
+    await new Promise(resolve => setTimeout(resolve, 30));
+  }
+
+  log("Finished sending.");
+}
+
+function onNotification(event) {
+  const text = decodeText(event.target.value);
+
+  incomingBox.value += text;
+  incomingBox.scrollTop = incomingBox.scrollHeight;
+
+  log("RX chunk: " + JSON.stringify(text));
+}
+
+async function connectBle() {
+  try {
+    setLog("Requesting BLE device...");
+
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: "NspireBridge" }],
+      optionalServices: [SERVICE_UUID]
+    });
+
+    log("Selected: " + device.name);
+
+    device.addEventListener("gattserverdisconnected", () => {
+      log("Disconnected.");
+      rxChar = null;
+      txChar = null;
+    });
+
+    log("Connecting GATT...");
+    server = await device.gatt.connect();
+
+    log("Getting service...");
+    service = await server.getPrimaryService(SERVICE_UUID);
+
+    log("Getting characteristics...");
+    rxChar = await service.getCharacteristic(RX_CHAR_UUID);
+    txChar = await service.getCharacteristic(TX_CHAR_UUID);
+
+    log("Starting notifications...");
+    await txChar.startNotifications();
+    txChar.addEventListener("characteristicvaluechanged", onNotification);
+
+    log("Connected and ready.");
+  } catch (err) {
+    log("BLE error: " + err);
+  }
+}
+
+document.getElementById("check").addEventListener("click", () => {
+  log("navigator.bluetooth = " + !!navigator.bluetooth);
+});
+
+document.getElementById("connect").addEventListener("click", connectBle);
+
+document.getElementById("send").addEventListener("click", async () => {
+  await writeBleText(outgoingBox.value + "\n");
+});
+
+document.getElementById("clear").addEventListener("click", () => {
+  setLog("Cleared.");
+  incomingBox.value = "";
+});
+</script>
+</body>
+</html>
